@@ -76,7 +76,10 @@ public final class Rede {
      * Com cofre, fixa o certificado do primeiro uso e recusa se ele mudar,
      * para a chave de pareamento não ir parar em outro aparelho.
      */
-    public static SSLSocket tls(String ip, int porta, int ms, final Cofre cofre) throws IOException {
+    public static SSLSocket tls(String ip, int porta, int ms, Cofre cofre) throws IOException { return tls(ip, porta, ms, cofre, null); }
+
+    /** Com km, apresenta também o certificado deste celular. */
+    static SSLSocket tls(String ip, int porta, int ms, final Cofre cofre, javax.net.ssl.KeyManager km) throws IOException {
         final String nomeCert = "cert:" + ip + ":" + porta;
         X509TrustManager tm = new X509TrustManager() {
             public void checkClientTrusted(X509Certificate[] c, String a) throws CertificateException { throw new CertificateException(); }
@@ -99,7 +102,7 @@ public final class Rede {
             s.connect(new InetSocketAddress(ip, porta), ms);
             s.setSoTimeout(ms);
             SSLContext ctx = SSLContext.getInstance("TLS");
-            ctx.init(null, new TrustManager[]{tm}, new SecureRandom());
+            ctx.init(km == null ? null : new javax.net.ssl.KeyManager[]{km}, new TrustManager[]{tm}, new SecureRandom());
             SSLSocket t = (SSLSocket) ctx.getSocketFactory().createSocket(s, ip, porta, true);
             t.startHandshake();
             return t;

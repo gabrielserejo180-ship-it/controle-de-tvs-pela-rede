@@ -28,6 +28,7 @@ button:disabled{opacity:.32}
 #msg.ruim{color:#ffb4a4}
 details{border-top:1px solid #313b47}
 summary{min-height:52px;display:flex;align-items:center;font-weight:600}
+#liberar{background:#1d242d;border-radius:10px;padding:16px;margin-bottom:16px}#liberar .canal{padding:0}
 .canal{padding:0 0 16px}
 .canal b{display:block}.canal p{font-size:14px;overflow-wrap:anywhere}
 .canal button{margin-top:8px;width:100%}
@@ -50,6 +51,7 @@ summary{min-height:52px;display:flex;align-items:center;font-weight:600}
 <main id="controle" hidden>
   <div id="topo"><button id="voltar">Voltar</button><div><h1 id="nome"></h1><p id="sub"></p></div></div>
   <p id="msg" role="status"></p>
+  <div id="liberar" hidden></div>
   <div class="g" id="g1"></div><div class="g" id="g2"></div><div class="g" id="g3"></div><div class="g" id="g4"></div>
   <details><summary>Números</summary><div class="g" id="g5"></div></details>
   <details id="diag"><summary>Diagnóstico desta TV</summary><div id="canais"></div><button id="esquecer" style="width:100%">Esquecer autorizações desta TV</button></details>
@@ -87,7 +89,7 @@ function resumo(tv) {
   const n = tv.teclas.filter(t => NOMES[t] && t !== "POWER").length;
   const provado = tv.canais.some(c => c.estado === "LIVRE" && !["dlna", "cast", "dial"].includes(c.id));
   if (n > 9) return provado ? ["Controle completo liberado", "livre"] : ["Deve funcionar sem autorização, teste uma tecla", "livre"];
-  if (n) return ["Controle parcial sem autorização", "livre"];
+  if (n) return [tv.canais.some(c => c.estado === "PRECISA_AUTORIZAR") ? "Botões básicos liberados. Setas: autorizar uma vez" : "Só botões básicos", "livre"];
   return [tv.canais.some(c => c.estado === "PRECISA_AUTORIZAR") ? "Precisa autorizar uma vez" : "Bloqueada, veja o diagnóstico", "falta"];
 }
 const titulo = tv => tv.nome || tv.marca || "TV";
@@ -104,6 +106,33 @@ function buscar() {
   buscando = true; tvs.clear(); listar(); $("procurar").disabled = true; $("procurar").textContent = "Procurando"; app.procurar();
 }
 
+// ---- autorização ----
+function pedido(c, rotulo, valor) {
+  const d = el("div", null, "canal"), b = el("button"); d.append(el("b", c.nome), el("p", c.motivo));
+  let i = null;
+  if (c.codigo || c.id === "bravia") {
+    i = el("input"); i.id = "cod-" + c.id; i.value = valor; i.autocomplete = "off"; i.spellcheck = false;
+    i.placeholder = c.codigo ? "Código que aparece na TV" : "Chave criada na TV"; i.setAttribute("aria-label", i.placeholder);
+    if (c.codigo) { i.maxLength = 6; i.setAttribute("autocapitalize", "characters"); }
+    i.onkeydown = e => { if (e.key === "Enter") b.click(); };
+    d.append(i);
+  }
+  b.textContent = i ? "Confirmar" : rotulo;
+  b.className = "forte";
+  const pedirAgora = async (v, aviso) => {
+    d.querySelectorAll("button").forEach(x => x.disabled = true); dizer(aviso);
+    const alvo = atual, r = await pedir("autorizar", alvo.ip, c.id, v);
+    if (atual && atual.ip === alvo.ip) dizer(r.msg, !r.ok);
+  };
+  b.onclick = () => {
+    if (i && !i.value.trim()) { i.focus(); return dizer(i.placeholder, true); }
+    pedirAgora(i ? i.value.trim() : "", i ? "Conferindo" : c.id === "androidtv" ? "Pedindo o código à TV" : "Olhe para a TV e escolha Permitir");
+  };
+  d.append(b);
+  if (c.codigo) { const n = el("button", "Pedir outro código"); n.onclick = () => pedirAgora("", "Pedindo outro código à TV"); d.append(n); }
+  return d;
+}
+
 // ---- controle ----
 function dizer(t, ruim) { $("msg").textContent = t; $("msg").className = ruim ? "ruim" : ""; }
 function abrir(tv) { atual = tv; $("busca").hidden = true; $("controle").hidden = false; $("diag").open = false; dizer(""); pintar(); scrollTo(0, 0); }
@@ -112,22 +141,27 @@ function pintar() {
   $("nome").textContent = titulo(atual); $("sub").textContent = atual.ir ? "Infravermelho" : atual.ip;
   for (const b of document.querySelectorAll("[data-t]")) b.disabled = !atual.teclas.includes(b.dataset.t);
   $("diag").hidden = !!atual.ir;
-  if (atual.ir) return;
-  const digitado = $("psk") ? $("psk").value : "";
+  if (atual.ir) { $("liberar").hidden = true; return; }
+  const alvo = atual.teclas.includes("UP") ? null
+    : ["androidtv", "samsung", "samsungantiga", "lg", "bravia"].map(i => atual.canais.find(c => c.id === i && c.estado === "PRECISA_AUTORIZAR")).find(Boolean);
+  const cod = alvo && $("cod-" + alvo.id), foco = cod && document.activeElement === cod, valor = cod ? cod.value : "";
+  $("liberar").textContent = "";
+  $("liberar").hidden = atual.teclas.includes("UP");
+  if (alvo) {
+    $("liberar").append(pedido(alvo, "Liberar setas e botões", valor));
+    const novo = $("cod-" + alvo.id);
+    if (novo && (foco || alvo.codigo)) novo.focus();
+  } else if (!$("liberar").hidden) {
+    const m = atual.canais.find(c => c.estado === "BLOQUEADO");
+    $("liberar").append(el("b", "Setas indisponíveis nesta TV"), el("p", m ? m.nome + ": " + m.motivo : "Ela só oferece os botões acesos abaixo."));
+  }
   $("canais").textContent = "";
   const ROT = {LIVRE:"Liberado", PROVAVEL:"Deve funcionar, ainda não confirmado", PRECISA_AUTORIZAR:"Precisa autorizar uma vez", BLOQUEADO:"Bloqueado pela TV"};
   for (const c of atual.canais) {
+    if (c.estado === "PRECISA_AUTORIZAR" && c !== alvo) { $("canais").append(pedido(c, "Pedir autorização agora", $("cod-" + c.id) ? $("cod-" + c.id).value : "")); continue; }
     const d = el("div", null, "canal"); d.append(el("b", c.nome), el("p", ROT[c.estado]));
     if (c.motivo) d.append(el("p", c.motivo));
-    if (c.estado === "PRECISA_AUTORIZAR") {
-      let i; if (c.id === "bravia") { i = el("input"); i.id = "psk"; i.placeholder = "Chave criada na TV"; i.setAttribute("aria-label", "Chave criada na TV"); i.value = digitado; d.append(i); }
-      const b = el("button", i ? "Usar esta chave" : "Pedir autorização agora");
-      b.onclick = async () => {
-        b.disabled = true; dizer(i ? "Conferindo a chave" : "Se aparecer um aviso na TV, escolha Permitir"); scrollTo(0, 0);
-        const r = await pedir("autorizar", atual.ip, c.id, i ? i.value.trim() : ""); dizer(r.msg, !r.ok); b.disabled = false;
-      };
-      d.append(b);
-    }
+    if (c.estado === "PRECISA_AUTORIZAR" && c === alvo) d.append(el("p", "Use o botão no alto desta tela."));
     $("canais").append(d);
   }
 }

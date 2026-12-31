@@ -123,6 +123,21 @@ public class Teste {
         for (int n : new int[]{18, 19}) ws("127.0.0." + n, 8001, false, (c, m) -> { if ("HTTP".equals(m)) return "{\"device\":{\"modelName\":\"UN\"}}";
             if (m != null) { log.add(n + " " + new JSONObject(m).getJSONObject("params").getString("DataOfCmd")); return null; }
             return n == 18 ? "{\"event\":\"ms.channel.connect\",\"data\":{}}" : "{\"event\":\"ms.channel.unauthorized\"}"; });
+        // Samsung que nega na porta comum e aceita na segura, sem avisar que usa chave
+        ws("127.0.0.22", 8001, false, (c, m) -> "HTTP".equals(m) ? "{\"device\":{\"modelName\":\"QA\",\"wifiMac\":\"22:22:22:22:22:22\"}}" : m == null ? "{\"event\":\"ms.channel.unauthorized\"}" : null);
+        for (int n : new int[]{22, 24}) ws("127.0.0." + n, 8002, true, (c, m) -> { if (m != null) { log.add(n + " " + new JSONObject(m).getJSONObject("params").getString("DataOfCmd")); return null; }
+            log.add(n + (c.contains("token=55") ? " com chave" : " sem chave")); return "{\"event\":\"ms.channel.connect\",\"data\":{\"token\":55}}"; });
+        // a mesma TV, depois que o roteador trocou o IP
+        ws("127.0.0.24", 8001, false, (c, m) -> "HTTP".equals(m) ? "{\"device\":{\"TokenAuthSupport\":\"true\",\"modelName\":\"QA\",\"wifiMac\":\"22:22:22:22:22:22\"}}" : null);
+        // Samsung 2010 a 2013
+        abertas.add(new ServerSocket(55000, 50, InetAddress.getByName("127.0.0.23")));
+        aceitar(abertas.get(abertas.size() - 1), s -> { try { DataInputStream in = new DataInputStream(s.getInputStream()); boolean dentro = false;
+            while (true) { if (in.readUnsignedByte() != 0) { s.close(); return; } in.readFully(new byte[in.readUnsignedByte() | in.readUnsignedByte() << 8]);
+                byte[] b = new byte[in.readUnsignedByte() | in.readUnsignedByte() << 8]; in.readFully(b); OutputStream o = s.getOutputStream(); byte[] cab = {0, 2, 0, 't', 'v'};
+                if (b[0] == 0x64) { log.add("23 pedido"); o.write(cab); o.write(new byte[]{2, 0, 0x0a, 0}); o.write(cab); o.write(new byte[]{4, 0, 0x64, 0, 1, 0}); dentro = true; }
+                else if (dentro) { log.add("23 " + new String(Base64.getDecoder().decode(Arrays.copyOfRange(b, 5, b.length)))); o.write(cab); o.write(new byte[]{4, 0, 0, 0, 0, 0}); }
+                if (log.contains("23 KEY_MUTE") && !log.contains("23 caiu")) { log.add("23 caiu"); s.close(); return; } }
+        } catch (Exception e) {} });
         // LG
         ws("127.0.0.20", 3000, false, (c, m) -> { if (m == null) return null; if (c.equals("/bt")) { log.add("20 " + m.replace("\n", "|")); return null; }
             JSONObject j = new JSONObject(m); if (j.getString("type").equals("register")) { log.add("20 registro " + j.getJSONObject("payload").optString("client-key", "novo")); return "{\"type\":\"registered\",\"id\":\"" + j.getString("id") + "\",\"payload\":{\"client-key\":\"abc\"}}"; }
@@ -139,7 +154,7 @@ public class Teste {
         List<String> ips = new ArrayList<>(); for (int i = 1; i < 255; i++) ips.add("127.0.0." + i);
         long t0 = System.nanoTime(); mt.procurar(ips);
         System.out.println("busca: " + (System.nanoTime() - t0) / 1000000 + " ms " + new TreeSet<>(achadas));
-        ok("acha as 12 TVs", new HashSet<>(achadas).size() == 12 && achadas.size() == 12);
+        ok("acha as 15 TVs", new HashSet<>(achadas).size() == 15 && achadas.size() == 15);
         ok("procurar não abre aviso em Samsung nem LG", log.stream().noneMatch(x -> x.contains(" ws ") || x.contains("registro")));
 
         ok("Roku: tecla", mt.enviar("127.0.0.10", "VOL+").getBoolean("ok") && viu("10 POST /keypress/VolumeUp"));
@@ -165,16 +180,26 @@ public class Teste {
         ok("responde ping", viu("pong"));
         Motor outro = new Motor(cofre, ouv, null); outro.examinar("127.0.0.17", Collections.emptySet());
         ok("Samsung nova: chave vale após reabrir", outro.enviar("127.0.0.17", "UP").getBoolean("ok") && viu("17 ws com chave"));
-        cofre.gravar("cert:127.0.0.17:8002", "outro"); outro = new Motor(cofre, ouv, null); outro.examinar("127.0.0.17", Collections.emptySet());
+        cofre.gravar("cert:11:22:33:44:55:66:8002", "outro"); outro = new Motor(cofre, ouv, null); outro.examinar("127.0.0.17", Collections.emptySet());
         ok("certificado trocado é recusado", outro.enviar("127.0.0.17", "UP").getString("msg").contains("certificado"));
         ok("Samsung sem chave", mt.enviar("127.0.0.18", "HOME").getBoolean("ok") && viu("18 KEY_HOME"));
         ok("Samsung que nega", mt.enviar("127.0.0.19", "HOME").getString("msg").contains("Acesso negado"));
+        ok("Samsung: porta comum nega, segura aceita", !mt.enviar("127.0.0.22", "UP").getBoolean("ok") && mt.autorizar("127.0.0.22", "samsung", "").getBoolean("ok")
+                && mt.enviar("127.0.0.22", "LEFT").getBoolean("ok") && viu("22 KEY_LEFT"));
+        Motor ipNovo = new Motor(cofre, ouv, null); ipNovo.examinar("127.0.0.24", Collections.emptySet());
+        ok("Samsung: trocar de IP não pede autorização", ipNovo.enviar("127.0.0.24", "DOWN").getBoolean("ok") && viu("24 com chave") && !log.contains("24 sem chave"));
+        ipNovo.esquecer("127.0.0.24"); ipNovo.examinar("127.0.0.24", Collections.emptySet());
+        ok("Samsung: esquecer apaga a chave", ipNovo.estado("127.0.0.24").contains("PRECISA_AUTORIZAR"));
+        ok("Samsung antiga: procurar não abre aviso", !log.contains("23 pedido") && !mt.enviar("127.0.0.23", "UP").getBoolean("ok"));
+        ok("Samsung antiga: autoriza e comanda", mt.autorizar("127.0.0.23", "samsungantiga", "").getBoolean("ok") && mt.enviar("127.0.0.23", "UP").getBoolean("ok") && viu("23 KEY_UP"));
+        mt.enviar("127.0.0.23", "MUTE");
+        ok("Samsung antiga: reconecta sozinha", mt.enviar("127.0.0.23", "OK").getBoolean("ok") && viu("23 KEY_ENTER"));
         ok("LG não registra sozinha", !mt.enviar("127.0.0.20", "UP").getBoolean("ok") && log.stream().noneMatch(x -> x.contains("registro")));
         ok("LG autoriza e comanda", mt.autorizar("127.0.0.20", "lg", "").getBoolean("ok") && mt.enviar("127.0.0.20", "UP").getBoolean("ok") && viu("20 type:button|name:UP||"));
         ok("Cast volume", mt.enviar("127.0.0.21", "VOL-").getBoolean("ok") && Math.abs(vol[0] - .46) < .001);
         ok("Cast mudo", mt.enviar("127.0.0.21", "MUTE").getBoolean("ok") && mudo[0]);
         String g = mt.estado("127.0.0.21");
-        ok("Android TV: explica restrição", g.contains("código que aparece na TV") && g.contains("Google TV"));
+        ok("Android TV: volume livre e setas pedem código", g.contains("PRECISA_AUTORIZAR") && g.contains("código que ela mostra") && g.contains("Google TV"));
         ok("SSDP rejeita endereço de outro aparelho", Motor.local("HTTP/1.1 200 OK\r\nLOCATION: http://10.0.0.9/x\r\n", "10.0.0.5") == null);
         ok("WoL", Rede.pacoteWol("aa:bb:cc:dd:ee:ff").length == 102 && Rede.pacoteWol("00:00:00:00:00:00") == null && Rede.pacoteWol("none") == null);
         Motor mi = new Motor(cofre, ouv, (hz, p) -> ir.add(p)); mi.examinar("127.0.0.19", Collections.emptySet());

@@ -26,6 +26,8 @@ public abstract class Canal {
     public final String id, nome, ip;
     public volatile Estado estado;
     public volatile String motivo = "";
+    /** A TV está mostrando um código e espera que ele seja digitado aqui. */
+    public volatile boolean pedeCodigo;
     public String tvNome = "", marca = "", modelo = "", mac = "";
     public final Set<String> teclas = new LinkedHashSet<>();
 
@@ -42,6 +44,9 @@ public abstract class Canal {
 
     /** Pede autorização (aviso na TV ou chave informada pelo usuário). */
     public void autorizar(String chave) throws Exception { throw new Negado(motivo); }
+
+    /** Apaga a autorização guardada. */
+    public void esquecer() {}
 
     public void fechar() {}
 }
