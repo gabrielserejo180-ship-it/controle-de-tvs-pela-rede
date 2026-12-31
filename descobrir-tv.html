@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Descobrir TV</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0 auto;max-width:480px;padding:24px 16px;font:16px/1.45 system-ui,sans-serif;background:#12161c;color:#eef1f5}
+h1{font-size:24px;margin:0 0 4px}
+p{margin:0 0 16px;color:#aab4c0}
+button{font:inherit;font-weight:600;border:0;border-radius:10px;min-height:48px;padding:0 16px;cursor:pointer}
+#buscar{width:100%;background:#f2b33d;color:#1b1405}
+#barra{height:6px;border-radius:3px;background:#28303a;margin:16px 0 8px;overflow:hidden}
+#barra i{display:block;height:100%;width:0;background:#f2b33d}
+#estado{min-height:24px;color:#aab4c0;font-variant-numeric:tabular-nums}
+ul{list-style:none;margin:16px 0;padding:0}
+li{background:#1d242d;border-radius:10px;padding:12px 16px;margin-bottom:8px;display:flex;gap:12px;align-items:center;justify-content:space-between}
+li b{display:block}
+li span{color:#aab4c0;font-size:14px;overflow-wrap:anywhere}
+li button{background:#313c49;color:#fff;flex:none}
+summary{min-height:48px;display:flex;align-items:center;color:#aab4c0;cursor:pointer}
+input{width:100%;height:48px;font:inherit;border-radius:10px;border:1px solid #465362;background:#12161c;color:#fff;padding:0 12px}
+</style>
+</head>
+<body>
+<h1>Descobrir TV</h1>
+<p>Deixe a TV ligada e o celular no mesmo Wi-Fi.</p>
+<button id="buscar">Procurar TV</button>
+<div id="barra"><i></i></div>
+<div id="estado" role="status"></div>
+<ul id="lista"></ul>
+<details>
+<summary>Não encontrou? Informar o começo do IP</summary>
+<p>Veja o IP do celular nos detalhes do Wi-Fi. Se for 192.168.5.23, digite 192.168.5</p>
+<input id="faixa" inputmode="decimal" placeholder="192.168.5" aria-label="Começo do IP">
+</details>
+
+<script>
+/* ===== Buscador: esta parte pode ser copiada para outro programa =====
+   descobrirTVs({faixa, completa, sinal, aoAchar, aoProgredir}) -> Promise<[{ip, marca, nome}]> */
+const FAIXAS = ["192.168.0","192.168.1","192.168.15","192.168.18","192.168.100",
+                "192.168.3","192.168.31","192.168.68","192.168.10","10.0.0"];
+const CHAVE = "tvs-descobertas";
+const lerTVs = () => { try { return JSON.parse(localStorage.getItem(CHAVE)) || []; } catch { return []; } };
+const gravarTVs = l => { try { localStorage.setItem(CHAVE, JSON.stringify(l)); } catch {} };
+
+// Roteadores costumam entregar primeiro 2-50 e 100-150: testa esses antes.
+const FINAIS = (() => {
+  const r = (a, b) => Array.from({length: b - a + 1}, (_, i) => a + i);
+  return [...r(2,50), ...r(100,150), ...r(51,99), ...r(151,254), 1];
+})();
+
+async function pedir(url, opcoes, ms, sinal) {
+  const c = new AbortController(), parar = () => c.abort();
+  const t = setTimeout(parar, ms);
+  sinal?.addEventListener("abort", parar);
+  if (sinal?.aborted) parar();
+  try {
+    const r = await fetch(url, {cache: "no-store", credentials: "omit", ...opcoes, signal: c.signal});
+    return opcoes.mode === "cors" ? await r.text() : true;
+  } catch { return null; }
+  finally { clearTimeout(t); sinal?.removeEventListener("abort", parar); }
+}
+// "no-cors": não dá para ler a resposta, mas dá para saber que alguém respondeu.
+const responde = (url, ms, s) => pedir(url, {mode: "no-cors"}, ms, s);
+const ler = (url, s) => pedir(url, {mode: "cors"}, 2000, s);
+
+function abreWS(url, ms) {
+  return new Promise(ok => {
+    let w; const fim = v => { clearTimeout(t); ok(v); try { w.close(); } catch {} };
+    const t = setTimeout(() => fim(false), ms);
+    try { w = new WebSocket(url); w.onopen = () => fim(true); w.onerror = () => fim(false); }
+    catch { fim(false); }
+  });
+}
+
+// Nenhum destes testes pede pareamento nem mostra aviso na tela da TV.
+async function identificar(ip, ms, s) {
+  const testes = [
+    (async () => {
+      const u = `http://${ip}:8001/api/v2/`;
+      if (!await responde(u, ms, s)) return null;
+      const txt = await ler(u, s);
+      if (txt === null) return {marca: "samsung", nome: ""};
+      try { const d = JSON.parse(txt).device; return d ? {marca: "samsung", nome: d.name || d.modelName || ""} : null; }
+      catch { return null; }
+    })(),
+    (async () => await responde(`http://${ip}:3000/`, ms, s) && await abreWS(`ws://${ip}:3000/`, 2500)
+      ? {marca: "lg", nome: ""} : null)(),
+    (async () => {
+      const u = `http://${ip}:8060/query/device-info`;
+      if (!await responde(u, ms, s)) return null;
+      const m = /<(?:user-device-name|friendly-device-name|model-name)>([^<]+)</.exec(await ler(u, s) || "");
+      return {marca: "roku", nome: m ? m[1] : ""};
+    })(),
+    (async () => await responde(`http://${ip}:8008/setup/eureka_info`, ms, s) ? {marca: "cast", nome: ""} : null)(),
+  ];
+  const r = (await Promise.all(testes)).find(Boolean);
+  return r ? {ip, ...r} : null;
+}
+
+// O Chrome novo pergunta se a página pode acessar a rede local. Espera a
+// resposta antes de varrer, senão os testes vencem enquanto o aviso está aberto.
+async function liberarRede(ip, sinal) {
+  for (const name of ["local-network", "local-network-access"]) {
+    let p; try { p = await navigator.permissions.query({name}); } catch { continue; }
+    if (p.state === "prompt") {
+      responde(`http://${ip}:8001/`, 60000, sinal);
+      for (let i = 0; i < 240 && p.state === "prompt" && !sinal?.aborted; i++) await new Promise(r => setTimeout(r, 250));
+    }
+    return p.state !== "denied";
+  }
+  return true;
+}
+
+async function descobrirTVs({faixa, completa, sinal, aoAchar = () => {}, aoProgredir = () => {}} = {}) {
+  const achadas = [], salvas = lerTVs();
+  const anotar = tv => {
+    if (sinal?.aborted || achadas.some(a => a.ip === tv.ip)) return;
+    achadas.push(tv);
+    gravarTVs([...achadas, ...lerTVs().filter(x => !achadas.some(a => a.ip === x.ip))].slice(0, 10));
+    aoAchar(tv);
+  };
+  const faixas = faixa ? [faixa]
+    : [...new Set([...salvas.map(t => t.ip.split(".").slice(0, 3).join(".")), ...FAIXAS])];
+  if (!await liberarRede(faixas[0] + ".1", sinal)) throw new Error("rede-negada");
+
+  if (!faixa && !completa && salvas.length) {            // 1º: onde a TV estava da última vez
+    aoProgredir({texto: "Testando a TV salva", parte: 0});
+    (await Promise.all(salvas.map(t => identificar(t.ip, 3000, sinal)))).filter(Boolean).forEach(anotar);
+    if (achadas.length) return achadas;
+  }
+  for (const f of faixas) {                 // 2º: varre cada faixa, 40 IPs por vez
+    let i = 0, feitos = 0;
+    await Promise.all(Array.from({length: 40}, async () => {
+      while (i < FINAIS.length && !sinal?.aborted) {
+        const tv = await identificar(`${f}.${FINAIS[i++]}`, 2000, sinal);
+        if (tv) anotar(tv);
+        aoProgredir({texto: `Testando ${f}.x (${++feitos} de ${FINAIS.length})`, parte: feitos / FINAIS.length});
+      }
+    }));
+    if (achadas.length || sinal?.aborted) break;
+  }
+  return achadas;
+}
+/* ===== fim do buscador ===== */
+
+const $ = id => document.getElementById(id);
+const MARCAS = {samsung: "Samsung", lg: "LG", roku: "Roku", cast: "Android TV ou Chromecast"};
+let controle = null, completa = false;
+
+function mostrar(tv) {
+  const li = document.createElement("li"), d = document.createElement("div");
+  const b = document.createElement("b"), s = document.createElement("span"), c = document.createElement("button");
+  b.textContent = tv.ip;
+  s.textContent = MARCAS[tv.marca] + (tv.nome ? " · " + tv.nome : "");
+  c.textContent = "Copiar IP";
+  c.onclick = async () => {
+    try { await navigator.clipboard.writeText(tv.ip); }
+    catch { const t = document.createElement("textarea"); t.value = tv.ip; document.body.append(t); t.select(); document.execCommand("copy"); t.remove(); }
+    c.textContent = "Copiado";
+  };
+  d.append(b, s); li.append(d, c); $("lista").append(li);
+}
+
+$("buscar").onclick = async () => {
+  if (controle) return controle.abort();
+  const faixa = $("faixa").value.trim().replace(/\.$/, "").split(".").slice(0, 3).join(".");
+  if (faixa && !(/^\d{1,3}(\.\d{1,3}){2}$/.test(faixa) && faixa.split(".").every(n => n < 256))) {
+    $("estado").textContent = "O começo do IP precisa ter três números, como 192.168.5"; return;
+  }
+  controle = new AbortController();
+  $("lista").textContent = ""; $("buscar").textContent = "Parar";
+  $("estado").textContent = "Se o navegador pedir acesso à rede local, toque em Permitir";
+  let achou = false;
+  try {
+    const r = await descobrirTVs({faixa, completa, sinal: controle.signal, aoAchar: mostrar,
+      aoProgredir: p => { $("estado").textContent = p.texto; $("barra").firstChild.style.width = p.parte * 100 + "%"; }});
+    achou = r.length > 0;
+    $("estado").textContent = r.length ? (r.length === 1 ? "1 aparelho encontrado" : r.length + " aparelhos encontrados")
+      : controle.signal.aborted ? "Busca interrompida"
+      : "Nenhuma TV respondeu. Confira se ela está ligada e no mesmo Wi-Fi, ou informe o começo do IP abaixo.";
+  } catch (e) {
+    $("estado").textContent = e.message === "rede-negada"
+      ? "O navegador bloqueou a rede local. Libere essa permissão nas configurações do site e tente de novo."
+      : "Erro na busca: " + e.message;
+  }
+  controle = null; completa = achou; $("buscar").textContent = achou ? "Procurar outras TVs" : "Procurar TV"; $("barra").firstChild.style.width = 0;
+};
+</script>
+</body>
+</html>
