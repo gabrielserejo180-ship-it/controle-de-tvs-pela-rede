@@ -66,6 +66,7 @@ public class Teste {
                 byte[] m = new byte[4], d = new byte[n]; in.readFully(m); in.readFully(d);
                 for (int i = 0; i < n; i++) d[i] ^= m[i & 3];
                 if ((a & 15) == 10) { log.add("pong"); continue; }
+                if ((a & 15) == 9) { o.write(new byte[]{(byte) 0x8a, 1, d[0]}); continue; }
                 mandar(o, sala.r(cam, new String(d, StandardCharsets.UTF_8)));
             }
         } catch (Exception e) {} });
@@ -138,6 +139,15 @@ public class Teste {
                 else if (dentro) { log.add("23 " + new String(Base64.getDecoder().decode(Arrays.copyOfRange(b, 5, b.length)))); o.write(cab); o.write(new byte[]{4, 0, 0, 0, 0, 0}); }
                 if (log.contains("23 KEY_MUTE") && !log.contains("23 caiu")) { log.add("23 caiu"); s.close(); return; } }
         } catch (Exception e) {} });
+        // Samsung que informa o estado; a 26 é The Frame (só desliga segurando) e a 27 ignora o comando
+        for (int n : new int[]{25, 26, 27}) {
+            final boolean[] on = {true}; final int[] seg = {0};
+            ws("127.0.0." + n, 8001, false, (c, m) -> { if ("HTTP".equals(m)) return "{\"device\":{\"modelName\":\"QN\",\"PowerState\":\"" + (on[0] ? "on" : "standby") + "\",\"FrameTVSupport\":\"" + (n == 26) + "\"}}";
+                if (m == null) return "{\"event\":\"ms.channel.connect\",\"data\":{}}";
+                JSONObject p = new JSONObject(m).getJSONObject("params"); String cmd = p.getString("Cmd");
+                if (cmd.equals("Press")) seg[0]++; else if (n == 25 || n == 26 && (cmd.equals("Release") && seg[0] > 30 || !on[0])) on[0] = !on[0];
+                return null; });
+        }
         // LG
         ws("127.0.0.20", 3000, false, (c, m) -> { if (m == null) return null; if (c.equals("/bt")) { log.add("20 " + m.replace("\n", "|")); return null; }
             JSONObject j = new JSONObject(m); if (j.getString("type").equals("register")) { log.add("20 registro " + j.getJSONObject("payload").optString("client-key", "novo")); return "{\"type\":\"registered\",\"id\":\"" + j.getString("id") + "\",\"payload\":{\"client-key\":\"abc\"}}"; }
@@ -154,7 +164,7 @@ public class Teste {
         List<String> ips = new ArrayList<>(); for (int i = 1; i < 255; i++) ips.add("127.0.0." + i);
         long t0 = System.nanoTime(); mt.procurar(ips);
         System.out.println("busca: " + (System.nanoTime() - t0) / 1000000 + " ms " + new TreeSet<>(achadas));
-        ok("acha as 15 TVs", new HashSet<>(achadas).size() == 15 && achadas.size() == 15);
+        ok("acha as 18 TVs", new HashSet<>(achadas).size() == 18 && achadas.size() == 18);
         ok("procurar não abre aviso em Samsung nem LG", log.stream().noneMatch(x -> x.contains(" ws ") || x.contains("registro")));
 
         ok("Roku: tecla", mt.enviar("127.0.0.10", "VOL+").getBoolean("ok") && viu("10 POST /keypress/VolumeUp"));
@@ -176,6 +186,8 @@ public class Teste {
         ok("Samsung nova: play por DLNA", mt.enviar("127.0.0.17", "PLAY").getBoolean("ok") && viu("17 play"));
         ok("Samsung nova: YouTube por DIAL", mt.enviar("127.0.0.17", "YOUTUBE").getBoolean("ok") && viu("17 POST /ws/app/YouTube"));
         ok("Samsung nova: seta não dispara aviso sozinha", !mt.enviar("127.0.0.17", "UP").getBoolean("ok") && log.stream().noneMatch(x -> x.startsWith("17 ws")));
+        r = mt.enviar("127.0.0.17", "POWER");
+        ok("desligar sem autorização explica em vez de fingir", !r.getBoolean("ok") && r.getString("msg").contains("autorizar") && !new JSONObject(mt.estado("127.0.0.17")).getJSONArray("teclas").toList().contains("POWER"));
         ok("Samsung nova: autoriza uma vez", mt.autorizar("127.0.0.17", "samsung", "").getBoolean("ok") && mt.enviar("127.0.0.17", "UP").getBoolean("ok") && viu("17 KEY_UP"));
         ok("responde ping", viu("pong"));
         Motor outro = new Motor(cofre, ouv, null); outro.examinar("127.0.0.17", Collections.emptySet());
@@ -192,6 +204,24 @@ public class Teste {
         ok("Samsung: esquecer apaga a chave", ipNovo.estado("127.0.0.24").contains("PRECISA_AUTORIZAR"));
         ok("Samsung antiga: procurar não abre aviso", !log.contains("23 pedido") && !mt.enviar("127.0.0.23", "UP").getBoolean("ok"));
         ok("Samsung antiga: autoriza e comanda", mt.autorizar("127.0.0.23", "samsungantiga", "").getBoolean("ok") && mt.enviar("127.0.0.23", "UP").getBoolean("ok") && viu("23 KEY_UP"));
+        ok("Samsung antiga: desliga com KEY_POWEROFF", mt.enviar("127.0.0.23", "POWER").getBoolean("ok") && viu("23 KEY_POWEROFF"));
+        ok("Samsung: desliga e confere", mt.enviar("127.0.0.25", "POWER").getString("msg").equals("TV desligada."));
+        ok("Samsung: liga da espera", mt.enviar("127.0.0.25", "POWER").getString("msg").equals("TV ligada."));
+        ok("The Frame: desliga segurando", mt.enviar("127.0.0.26", "POWER").getString("msg").equals("TV desligada."));
+        ok("The Frame: liga com um toque", mt.enviar("127.0.0.26", "POWER").getString("msg").equals("TV ligada."));
+        ok("avisa quando a TV não desliga", mt.enviar("127.0.0.27", "POWER").getString("msg").contains("continua ligada"));
+        // TV desligada: some da busca, é lembrada, acorda com Wake-on-LAN e volta sozinha
+        cofre.gravar("tvs", "{\"127.0.0.40\":{\"nome\":\"Cozinha\",\"mac\":\"aa:aa:aa:aa:aa:aa\"}}"); cofre.gravar("mac:127.0.0.40", "aa:aa:aa:aa:aa:aa"); cofre.gravar("mac:127.0.0.41", "aa:aa:aa:aa:aa:bb"); mem.put("tvs", mem.get("tvs").replaceFirst("\\{", "{\"127.0.0.17\":{\"mac\":\"11:22:33:44:55:66\"},"));
+        ok("TV desligada é lembrada", mt.desligadas().contains("Cozinha"));
+        DatagramSocket placa = new DatagramSocket(9, InetAddress.getByName("127.0.0.40")); placa.setSoTimeout(5000);
+        ok("pede para ligar", mt.enviar("127.0.0.40", "POWER").getString("msg").contains("Pedido para ligar"));
+        DatagramPacket wp = new DatagramPacket(new byte[200], 200); placa.receive(wp); ok("pacote Wake-on-LAN", wp.getLength() == 102 && wp.getData()[6] == (byte) 0xaa);
+        http("127.0.0.40", 8060, (m, c, b, h) -> new String[]{"200", "<device-info><vendor-name>TCL</vendor-name></device-info>"});
+        for (int i = 0; i < 80 && !achadas.contains("127.0.0.40"); i++) Thread.sleep(100);
+        ok("tela se atualiza quando a TV liga", achadas.contains("127.0.0.40"));
+        ok("IP inválido ou de fora é recusado", !Motor.privado("8.8.8.8") && !Motor.privado("192.168.0") && !Motor.privado("192.168.0.300") && Motor.privado("192.168.15.7") && Motor.privado("172.20.1.5") && Motor.privado("100.100.1.2") && !Motor.privado("100.1.1.1"));
+        mt.remoto(true); ok("pela VPN não promete ligar", mt.redesConhecidas().contains("127.0.0.17") && !mt.enviar("127.0.0.41", "POWER").getBoolean("ok")); mt.remoto(false);
+        ok("tentativa testa 254 números sem repetir", new HashSet<>(Motor.finais("10.0.0")).size() == 254 && Motor.finais("10.0.0").get(0).equals("10.0.0.2"));
         mt.enviar("127.0.0.23", "MUTE");
         ok("Samsung antiga: reconecta sozinha", mt.enviar("127.0.0.23", "OK").getBoolean("ok") && viu("23 KEY_ENTER"));
         ok("LG não registra sozinha", !mt.enviar("127.0.0.20", "UP").getBoolean("ok") && log.stream().noneMatch(x -> x.contains("registro")));

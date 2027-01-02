@@ -20,6 +20,7 @@ public final class Ws {
     private final SecureRandom sr = new SecureRandom();
     private final LinkedBlockingQueue<String> fila = new LinkedBlockingQueue<>(100);
     private volatile boolean aberto = true;
+    private volatile long ultimo = System.nanoTime();
 
     public Ws(String url, int ms, Cofre cofre) throws IOException {
         URI u = URI.create(url);
@@ -62,6 +63,7 @@ public final class Ws {
                 byte[] mk = null;
                 if ((b & 128) != 0) { mk = new byte[4]; in.readFully(mk); }
                 byte[] d = new byte[(int) n]; in.readFully(d);
+                ultimo = System.nanoTime();
                 if (mk != null) for (int i = 0; i < d.length; i++) d[i] ^= mk[i & 3];
                 if (op == 8) break;
                 if (op == 9) { quadro(10, d); continue; }
@@ -97,6 +99,15 @@ public final class Ws {
             if (m != null) return m;
             if (!aberto && fila.isEmpty() || System.nanoTime() > fim) return null;
         }
+    }
+
+    /** Uma TV que desligou não avisa. Depois de um tempo parada, confere se ela ainda responde. */
+    public boolean vivo() throws InterruptedException {
+        long antes = ultimo;
+        if (!aberto || System.nanoTime() - antes < 10000000000L) return aberto;
+        try { quadro(9, new byte[]{1}); } catch (IOException e) { fechar(); return false; }
+        for (int i = 0; i < 30 && aberto; i++) { if (ultimo != antes) return true; Thread.sleep(50); }
+        fechar(); return false;
     }
 
     public boolean aberto() { return aberto; }

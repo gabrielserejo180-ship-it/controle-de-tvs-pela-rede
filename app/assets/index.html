@@ -28,6 +28,8 @@ button:disabled{opacity:.32}
 #msg.ruim{color:#ffb4a4}
 details{border-top:1px solid #313b47}
 summary{min-height:52px;display:flex;align-items:center;font-weight:600}
+#abas{display:flex;background:#1d242d;border-radius:10px;padding:4px;margin:12px 0 16px}#abas button{flex:1;background:none;color:#aab4c0;min-height:48px}#abas [aria-selected=true]{background:#3a4654;color:#fff}
+#ip{display:block;width:100%;height:52px;margin:8px 0;font:inherit;border-radius:10px;border:1px solid #465362;background:#12161c;color:#fff;padding:0 12px}
 #liberar{background:#1d242d;border-radius:10px;padding:16px;margin-bottom:16px}#liberar .canal{padding:0}
 .canal{padding:0 0 16px}
 .canal b{display:block}.canal p{font-size:14px;overflow-wrap:anywhere}
@@ -38,10 +40,24 @@ summary{min-height:52px;display:flex;align-items:center;font-weight:600}
 <body>
 <main id="busca">
   <h1>Controle TV</h1>
-  <p style="margin:4px 0 16px">Deixe a TV ligada e o celular no mesmo Wi-Fi.</p>
-  <button class="forte" id="procurar">Procurar TVs</button>
+  <div id="abas" role="tablist"><button role="tab" id="aba1">Procurar</button><button role="tab" id="aba2">Pelo IP</button></div>
+  <section id="p1">
+    <p style="margin-bottom:12px">Deixe o celular no mesmo Wi-Fi da TV, ou a TV no ponto de acesso do celular.</p>
+    <button class="forte" id="procurar">Procurar TVs</button>
+  </section>
+  <section id="p2" hidden>
+    <label for="ip">IP da TV</label>
+    <input id="ip" inputmode="decimal" autocomplete="off" placeholder="192.168.0.15">
+    <button class="forte" id="conectar">Conectar</button>
+    <p style="margin:20px 0 8px">Não sabe o IP? O app testa os números mais prováveis, um por um, até achar a TV. Se você souber só o começo, digite acima, como 192.168.5</p>
+    <button id="adivinhar" style="width:100%">Descobrir por tentativa</button>
+  </section>
   <p id="estado" role="status" style="margin-top:12px"></p>
   <ul class="lista" id="tvs"></ul>
+  <details id="semwifi"><summary>Usar sem Wi-Fi, com dados móveis</summary>
+    <div class="canal"><b>Perto da TV</b><p>1. Ligue o ponto de acesso (roteador Wi-Fi) do celular.</p><p>2. Na TV, abra Rede e conecte no Wi-Fi do celular.</p><p>3. Volte aqui e toque em Procurar TVs. A internet que a TV usar sai dos seus dados móveis.</p></div>
+    <div class="canal"><b>Longe de casa</b><p>O roteador de casa não deixa entrar quem vem da internet, então descobrir o IP não basta. É preciso uma VPN, como o Tailscale, no celular e em um aparelho que fique ligado em casa. Com ela ativa, digite o IP da TV na aba Pelo IP.</p></div>
+  </details>
   <section id="ir" hidden>
     <p>Seu celular tem infravermelho. Dá para controlar sem rede, apontando para a TV:</p>
     <ul class="lista" id="irs"></ul>
@@ -74,8 +90,13 @@ let atual = null, seq = 0, buscando = false;
 function aoAcharTv(tv) { if (!tv) return; tvs.set(tv.ip, tv); listar(); if (atual && atual.ip === tv.ip) { atual = tv; pintar(); } }
 function aoProgredir(t) { $("estado").textContent = t; }
 function aoTerminar(erro) {
-  buscando = false; $("procurar").disabled = false; $("procurar").textContent = "Procurar de novo";
-  $("estado").textContent = erro || (tvs.size ? "" : "Nenhuma TV respondeu. Confira se ela está ligada e no mesmo Wi-Fi. Rede de visitantes costuma bloquear.");
+  const parou = parando; buscando = parando = false; botoes();
+  for (const tv of JSON.parse(app.desligadas())) if (!tvs.has(tv.ip)) tvs.set(tv.ip, tv);
+  listar();
+  const achou = [...tvs.values()].some(t => !t.desligada);
+  if (/dados móveis/.test(erro)) $("semwifi").open = true;
+  $("estado").textContent = erro || (achou ? "" : parou ? "Busca interrompida." : "Nenhuma TV respondeu. Confira se ela está ligada e no mesmo Wi-Fi. Rede de visitantes costuma bloquear.");
+  if (chute && achou) { const t = [...tvs.values()].find(t => !t.desligada); $("ip").value = t.ip; $("estado").textContent = "TV encontrada em " + t.ip; }
 }
 function aoResponder([id, r]) {
   const f = espera.get(id); espera.delete(id);
@@ -86,6 +107,7 @@ const pedir = (fn, ...a) => new Promise(ok => { const id = ++seq; espera.set(id,
 
 // ---- lista ----
 function resumo(tv) {
+  if (tv.desligada) return ["Não respondeu agora. Dá para tentar ligar", "falta"];
   const n = tv.teclas.filter(t => NOMES[t] && t !== "POWER").length;
   const provado = tv.canais.some(c => c.estado === "LIVRE" && !["dlna", "cast", "dial"].includes(c.id));
   if (n > 9) return provado ? ["Controle completo liberado", "livre"] : ["Deve funcionar sem autorização, teste uma tecla", "livre"];
@@ -101,10 +123,30 @@ function listar() {
     b.onclick = () => abrir(tv); li.append(b); $("tvs").append(li);
   }
 }
-function buscar() {
-  if (buscando) return;
-  buscando = true; tvs.clear(); listar(); $("procurar").disabled = true; $("procurar").textContent = "Procurando"; app.procurar();
+let chute = false, parando = false;
+function botoes() {
+  $("procurar").textContent = buscando && !chute ? "Procurando" : "Procurar TVs"; $("procurar").disabled = buscando;
+  $("conectar").disabled = buscando;
+  $("adivinhar").textContent = buscando && chute ? "Parar" : "Descobrir por tentativa"; $("adivinhar").disabled = parando || buscando && !chute;
 }
+function comecar(porChute) { buscando = true; chute = porChute; tvs.clear(); listar(); $("estado").textContent = ""; botoes(); }
+function buscar() { if (!buscando) { comecar(false); app.procurar(); } }
+const lerIp = () => $("ip").value.trim().replace(/,/g, ".").replace(/\.$/, "");
+$("adivinhar").onclick = () => {
+  if (buscando) { parando = true; botoes(); return app.parar(); }
+  const p = lerIp().split(".").filter(Boolean);
+  if (p.length && p.length < 3) { $("estado").textContent = "Digite os três primeiros números, como 192.168.5, ou deixe vazio."; return; }
+  comecar(true); app.adivinhar(p.slice(0, 3).join("."));
+};
+$("conectar").onclick = async () => {
+  const ip = lerIp(); $("conectar").disabled = true; $("estado").textContent = "Conectando";
+  const r = await pedir("conectar", ip); botoes(); $("estado").textContent = r.ok ? "" : r.msg;
+  if (!r.ok && /dados móveis/.test(r.msg)) $("semwifi").open = true;
+  if (r.ok && tvs.has(ip) && !atual) abrir(tvs.get(ip));
+};
+$("ip").onkeydown = e => { if (e.key === "Enter" && !buscando) $("conectar").click(); };
+function aba(n) { for (const k of [1, 2]) { $("p" + k).hidden = k !== n; $("aba" + k).setAttribute("aria-selected", k === n); } $("estado").textContent = buscando ? $("estado").textContent : ""; }
+$("aba1").onclick = () => aba(1); $("aba2").onclick = () => aba(2); aba(1);
 
 // ---- autorização ----
 function pedido(c, rotulo, valor) {
@@ -148,9 +190,11 @@ function pintar() {
   $("liberar").textContent = "";
   $("liberar").hidden = atual.teclas.includes("UP");
   if (alvo) {
-    $("liberar").append(pedido(alvo, "Liberar setas e botões", valor));
+    $("liberar").append(pedido(alvo, "Liberar todos os botões", valor));
     const novo = $("cod-" + alvo.id);
     if (novo && (foco || alvo.codigo)) novo.focus();
+  } else if (atual.desligada) {
+    $("liberar").append(el("b", "A TV não respondeu"), el("p", "Ela pode estar desligada. Toque em Ligar/desl. para tentar ligar pela rede. Os outros botões acendem quando ela responder."));
   } else if (!$("liberar").hidden) {
     const m = atual.canais.find(c => c.estado === "BLOQUEADO");
     $("liberar").append(el("b", "Setas indisponíveis nesta TV"), el("p", m ? m.nome + ": " + m.motivo : "Ela só oferece os botões acesos abaixo."));
@@ -167,6 +211,7 @@ function pintar() {
 }
 async function tecla(t) {
   if (!atual) return;
+  if (t === "POWER") dizer("Enviando");
   const alvo = atual, r = alvo.ir ? await pedir("infra", alvo.ir, t) : await pedir("enviar", alvo.ip, t);
   if (atual && (atual.ip || atual.ir) === (alvo.ip || alvo.ir)) dizer(r.ok ? [r.via, r.msg].filter(Boolean).join(". ") : r.msg, !r.ok);
 }

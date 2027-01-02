@@ -153,7 +153,13 @@ public final class Simples {
         private boolean testar(String psk) throws Exception {
             Rede.Resposta r = rpc(ip, "audio", "getVolumeInformation", psk);
             if (!r.ok() || !r.corpo.contains("\"result\"")) return false;
+            try { mac = new JSONObject(rpc(ip, "system", "getSystemInformation", psk).corpo).getJSONArray("result").getJSONObject(0).optString("macAddr"); }
+            catch (Exception ignorado) {} // só serve para ligar a TV depois
             estado = Estado.LIVRE; motivo = ""; return true;
+        }
+        @Override public Boolean ligada() {
+            try { String r = rpc(ip, "system", "getPowerStatus", cofre.ler("psk:" + ip)).corpo; return r.contains("\"active\"") ? Boolean.TRUE : r.contains("\"standby\"") ? Boolean.FALSE : null; }
+            catch (Exception e) { return null; }
         }
         @Override public void autorizar(String psk) throws Exception {
             if (psk == null || psk.isEmpty() || psk.matches(".*[\\r\\n].*") || !testar(psk)) throw new Negado("A TV não aceitou essa chave.");

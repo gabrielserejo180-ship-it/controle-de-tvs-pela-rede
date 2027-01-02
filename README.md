@@ -32,6 +32,16 @@ Só identificadas, ainda sem controle: Vizio, Hisense VIDAA e Samsung 2014 e 201
 
 O app não tenta adivinhar PIN, não usa chaves de terceiros e não explora falhas.
 
+## Ligar e desligar
+
+Com a TV ligada, o app usa um caminho já autorizado e, quando a TV informa o próprio estado, confere se ela desligou mesmo. Com a TV desligada, manda Wake-on-LAN, que só funciona na mesma rede e se a TV permitir.
+
+## Sem Wi-Fi
+
+- Perto da TV: ligue o ponto de acesso do celular e conecte a TV nele.
+- Longe de casa: é preciso uma VPN até a rede da TV. Digite o IP na aba "Pelo IP".
+- "Descobrir por tentativa" testa a faixa do celular, as das TVs conhecidas e as mais comuns dos roteadores.
+
 ## Pastas
 
 - `app/src/br/controletv/core`: protocolos, sem dependência do Android

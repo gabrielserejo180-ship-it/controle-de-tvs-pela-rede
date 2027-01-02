@@ -45,6 +45,9 @@ public abstract class Canal {
     /** Pede autorização (aviso na TV ou chave informada pelo usuário). */
     public void autorizar(String chave) throws Exception { throw new Negado(motivo); }
 
+    /** TRUE ligada, FALSE em espera, null se este caminho não sabe dizer. */
+    public Boolean ligada() { return null; }
+
     /** Apaga a autorização guardada. */
     public void esquecer() {}
 

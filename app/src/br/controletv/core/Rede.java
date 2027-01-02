@@ -129,9 +129,15 @@ public final class Rede {
         if (p == null) return false;
         try (DatagramSocket s = new DatagramSocket()) {
             s.setBroadcast(true);
-            for (String d : new String[]{"255.255.255.255", ip.substring(0, ip.lastIndexOf('.')) + ".255"})
-                s.send(new DatagramPacket(p, p.length, InetAddress.getByName(d), 9));
-            return true;
+            boolean foi = false;
+            // Repete: a placa da TV em espera costuma perder pacotes soltos.
+            for (int i = 0; i < 5; i++) {
+                for (String d : new String[]{"255.255.255.255", ip.substring(0, ip.lastIndexOf('.')) + ".255", ip}) for (int porta : new int[]{9, 7})
+                    try { s.send(new DatagramPacket(p, p.length, InetAddress.getByName(d), porta)); foi = true; } catch (IOException ignorado) {}
+                Thread.sleep(150);
+            }
+            return foi;
         } catch (IOException e) { return false; }
+        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
     }
 }

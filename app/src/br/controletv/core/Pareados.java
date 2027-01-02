@@ -20,7 +20,7 @@ final class Pareados {
         static final String AVISO = "A TV mostra um aviso perguntando se permite o Controle TV. Aceite com o controle original. É só na primeira vez.";
         static final String SEM_AVISO = "Se o aviso não apareceu, abra na TV: Configurações > Geral > Gerenciador de dispositivos externos > "
                 + "Gerenciador de conexão de dispositivos. Em Notificação de acesso, escolha Primeira vez apenas. Em Lista de dispositivos, permita ou apague o Controle TV.";
-        private final Cofre cofre; private Ws ws; private volatile boolean seguro;
+        private final Cofre cofre; private Ws ws; private volatile boolean seguro, quadro;
 
         /** tv: identidade do aparelho, para a chave continuar valendo quando o roteador trocar o IP. */
         Samsung(String ip, boolean usaToken, final String tv, final Cofre base) {
@@ -43,7 +43,7 @@ final class Pareados {
             if (d == null) return null;
             String mac = d.optString("wifiMac");
             Samsung c = new Samsung(ip, "true".equals(d.optString("TokenAuthSupport")), mac.matches("(\\w\\w:){5}\\w\\w") ? mac : "", cofre);
-            c.tvNome = d.optString("name"); c.modelo = d.optString("modelName"); c.mac = mac;
+            c.tvNome = d.optString("name"); c.modelo = d.optString("modelName"); c.mac = mac; c.quadro = "true".equals(d.optString("FrameTVSupport"));
             if (c.modelo.matches("[A-Z]{2}\\d{2}[HJ].*")) { c.estado = Estado.BLOQUEADO; c.motivo = Antiga.HJ; return c; }
             for (Map.Entry<String, String[]> e : APPS.entrySet()) if (c.app("GET", e.getKey()) != null) c.teclas.add(e.getKey());
             return c;
@@ -56,7 +56,7 @@ final class Pareados {
             return null;
         }
         private void conectar(long espera) throws Exception {
-            if (ws != null && ws.aberto()) return;
+            if (ws != null && ws.vivo()) return;
             String n = Base64.getEncoder().encodeToString("Controle TV".getBytes(StandardCharsets.UTF_8)).replace("=", "%3D"), tk = cofre.ler("samsung:" + ip);
             String u = (seguro ? "wss://" + ip + ":8002" : "ws://" + ip + ":8001") + "/api/v2/channels/samsung.remote.control?name=" + n;
             Ws w = new Ws(tk == null || !seguro ? u : u + "&token=" + tk, 4000, seguro ? cofre : null);
@@ -90,8 +90,22 @@ final class Pareados {
         @Override public synchronized void enviar(String t) throws Exception {
             if (APPS.containsKey(t)) { if (app("POST", t) == null) throw new java.io.IOException("app não abriu"); return; }
             conectar(5000);
-            ws.enviar(new JSONObject().put("method", "ms.remote.control").put("params", new JSONObject().put("Cmd", "Click")
-                    .put("DataOfCmd", T.containsKey(t) ? T.get(t) : "KEY_" + t).put("Option", "false").put("TypeOfRemote", "SendRemoteKey")).toString());
+            String k = T.containsKey(t) ? T.get(t) : "KEY_" + t;
+            if (t.equals("POWER") && quadro && !Boolean.FALSE.equals(ligada())) { // The Frame: um toque só abre o modo arte; é preciso segurar
+                for (int i = 0; i < 40; i++) { tecla("Press", k); Thread.sleep(100); }
+                tecla("Release", k);
+            } else tecla("Click", k);
+        }
+        private void tecla(String cmd, String k) throws Exception {
+            ws.enviar(new JSONObject().put("method", "ms.remote.control").put("params", new JSONObject().put("Cmd", cmd)
+                    .put("DataOfCmd", k).put("Option", "false").put("TypeOfRemote", "SendRemoteKey")).toString());
+        }
+        /** Modelos antigos não informam PowerState. */
+        @Override public Boolean ligada() {
+            try {
+                String p = new JSONObject(Rede.http("GET", "http://" + ip + ":8001/api/v2/", null, 1500).corpo).getJSONObject("device").optString("PowerState");
+                return p.isEmpty() ? null : Boolean.valueOf(p.equals("on"));
+            } catch (Exception e) { return null; }
         }
         @Override public void esquecer() { cofre.gravar("samsung:" + ip, null); cofre.gravar("cert:" + ip + ":8002", null); }
         @Override public void fechar() { if (ws != null) ws.fechar(); }
@@ -146,7 +160,7 @@ final class Pareados {
         static byte[] tecla(String k) { return junta(new byte[]{0, 0, 0}, texto(k)); }
         @Override public synchronized void autorizar(String x) throws Exception { conectar(35000); }
         @Override public synchronized void enviar(String t) throws Exception {
-            byte[] k = tecla(Samsung.T.containsKey(t) ? Samsung.T.get(t) : "KEY_" + t);
+            byte[] k = tecla(t.equals("POWER") ? "KEY_POWEROFF" : Samsung.T.containsKey(t) ? Samsung.T.get(t) : "KEY_" + t);
             for (int i = 0; ; i++) try { conectar(5000); mandar(k); resposta(); return; }
             catch (java.io.IOException e) { fechar(); if (e instanceof Negado || i == 1) throw e; } // a TV derruba conexão parada
         }
@@ -176,14 +190,14 @@ final class Pareados {
             return null;
         }
         private void conectar(long espera) throws Exception {
-            if (ws != null && ws.aberto() && botoes != null && botoes.aberto()) return;
+            if (ws != null && ws.vivo() && botoes != null && botoes.vivo()) return;
             fechar();
             boolean ok = false;
             ws = new Ws((seguro ? "wss://" + ip + ":3001" : "ws://" + ip + ":3000") + "/", 4000, seguro ? cofre : null);
             try {
                 JSONArray perm = new JSONArray();
                 for (String p : new String[]{"CONTROL_AUDIO", "CONTROL_POWER", "CONTROL_INPUT_TV", "CONTROL_INPUT_MEDIA_PLAYBACK",
-                        "CONTROL_INPUT_JOYSTICK", "CONTROL_MOUSE_AND_KEYBOARD", "LAUNCH"}) perm.put(p);
+                        "CONTROL_INPUT_JOYSTICK", "CONTROL_MOUSE_AND_KEYBOARD", "LAUNCH", "READ_NETWORK_STATE"}) perm.put(p);
                 JSONObject pl = new JSONObject().put("forcePairing", false).put("pairingType", "PROMPT")
                         .put("manifest", new JSONObject().put("manifestVersion", 1).put("appVersion", "1.0").put("permissions", perm));
                 String ch = cofre.ler("lg:" + ip);
@@ -196,6 +210,10 @@ final class Pareados {
                 if (!ip.equals(java.net.URI.create(cam).getHost())) throw new java.io.IOException("endereço de teclas inválido");
                 botoes = new Ws(cam, 4000, seguro ? cofre : null);
                 estado = Estado.LIVRE; motivo = ""; ok = true;
+                if (mac.isEmpty()) try { // só serve para ligar a TV depois
+                    JSONObject i = pedir(new JSONObject().put("type", "request").put("uri", "ssap://com.webos.service.connectionmanager/getinfo"), "response", 2000);
+                    for (String k : new String[]{"wifiInfo", "wiredInfo"}) if (mac.isEmpty() && i.optJSONObject(k) != null) mac = i.getJSONObject(k).optString("macAddress");
+                } catch (Negado ignorado) {}
             } finally { if (!ok) fechar(); }
         }
         private JSONObject pedir(JSONObject o, String tipo, long espera) throws Exception {
